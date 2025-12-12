@@ -1,0 +1,72 @@
+version: '3.8'
+
+# Claude Code Token Usage Monitoring Stack
+#
+# PREREQUISITES (do these ONCE):
+# 1. Run the setup script: ./SETUP_BEFORE_COMPOSE.sh
+# 2. Run: docker-compose up -d
+#
+# That's it. Everything else is automatic.
+
+services:
+  influxdb:
+    image: influxdb:2.7
+    container_name: claude-influxdb
+    restart: unless-stopped
+    ports:
+      - "8086:8086"
+    volumes:
+      - /mnt/user/claude-monitor/influxdb:/var/lib/influxdb2
+      - /mnt/user/appdata/claude-monitoring/influxdb:/etc/influxdb2
+    environment:
+      - DOCKER_INFLUXDB_INIT_MODE=setup
+      - DOCKER_INFLUXDB_INIT_USERNAME=admin
+      - DOCKER_INFLUXDB_INIT_PASSWORD=${INFLUXDB_PASSWORD}
+      - DOCKER_INFLUXDB_INIT_ORG=claude-monitoring
+      - DOCKER_INFLUXDB_INIT_BUCKET=claude-tokens
+      - DOCKER_INFLUXDB_INIT_RETENTION=52w
+      - DOCKER_INFLUXDB_INIT_ADMIN_TOKEN=${INFLUXDB_TOKEN}
+    networks:
+      - claude-monitoring
+    labels:
+      - "net.unraid.docker.icon=https://raw.githubusercontent.com/influxdata/branding/master/icon/influxdb/icon.svg"
+      - "net.unraid.docker.webui=http://[IP]:[PORT:8086]"
+
+  telegraf:
+    image: telegraf:1.31
+    container_name: claude-telegraf
+    restart: unless-stopped
+    volumes:
+      - /mnt/user/appdata/claude-monitoring/telegraf/telegraf.conf:/etc/telegraf/telegraf.conf:ro
+      - /mnt/user/claude-monitor/logs:/var/log/claude:ro
+    depends_on:
+      - influxdb
+    networks:
+      - claude-monitoring
+    labels:
+      - "net.unraid.docker.icon=https://raw.githubusercontent.com/influxdata/branding/master/icon/telegraf/icon.svg"
+
+  grafana:
+    image: grafana/grafana:11.0.0
+    container_name: claude-grafana
+    restart: unless-stopped
+    ports:
+      - "3006:3000"
+    volumes:
+      - /mnt/user/claude-monitor/grafana:/var/lib/grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_INSTALL_PLUGINS=grafana-piechart-panel
+      - GF_SERVER_ROOT_URL=http://localhost:3006
+    depends_on:
+      - influxdb
+    networks:
+      - claude-monitoring
+    labels:
+      - "net.unraid.docker.icon=https://raw.githubusercontent.com/grafana/grafana/main/public/img/grafana_icon.svg"
+      - "net.unraid.docker.webui=http://[IP]:[PORT:3006]"
+
+networks:
+  claude-monitoring:
+    driver: bridge

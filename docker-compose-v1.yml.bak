@@ -1,0 +1,225 @@
+version: '3.8'
+
+# Claude Code Token Usage Monitoring Stack
+#
+# PREREQUISITES (do these ONCE):
+# 1. Create Unraid share: Settings → Shares → Add Share → Name: claude-monitor → Assign to your SSD
+# 2. Generate token: openssl rand -base64 32
+# 3. Replace BOTH occurrences of YOUR_TOKEN_HERE below with that token
+# 4. Run: docker-compose up -d
+#
+# That's it. Everything else is automatic.
+
+services:
+  influxdb:
+    image: influxdb:2.7
+    container_name: claude-influxdb
+    restart: unless-stopped
+    ports:
+      - "8086:8086"
+    volumes:
+      - /mnt/user/claude-monitor/influxdb:/var/lib/influxdb2
+      - /mnt/user/appdata/claude-monitoring/influxdb:/etc/influxdb2
+    environment:
+      - DOCKER_INFLUXDB_INIT_MODE=setup
+      - DOCKER_INFLUXDB_INIT_USERNAME=admin
+      - DOCKER_INFLUXDB_INIT_PASSWORD=changeme123!
+      - DOCKER_INFLUXDB_INIT_ORG=claude-monitoring
+      - DOCKER_INFLUXDB_INIT_BUCKET=claude-tokens
+      - DOCKER_INFLUXDB_INIT_RETENTION=52w
+      - DOCKER_INFLUXDB_INIT_ADMIN_TOKEN=OVWT6xUyMGhQtorRFT2ZUsyQVOD9AKR/rpNj2aviGGE=
+    networks:
+      - claude-monitoring
+    labels:
+      - "net.unraid.docker.icon=https://raw.githubusercontent.com/influxdata/branding/master/icon/influxdb/icon.svg"
+      - "net.unraid.docker.webui=http://[IP]:[PORT:8086]"
+
+  telegraf:
+    image: telegraf:1.31
+    container_name: claude-telegraf
+    restart: unless-stopped
+    configs:
+      - source: telegraf_config
+        target: /etc/telegraf/telegraf.conf
+    volumes:
+      - /mnt/user/claude-monitor/logs:/var/log/claude:ro
+    depends_on:
+      - influxdb
+    networks:
+      - claude-monitoring
+    labels:
+      - "net.unraid.docker.icon=https://raw.githubusercontent.com/influxdata/branding/master/icon/telegraf/icon.svg"
+
+  grafana:
+    image: grafana/grafana:11.0.0
+    container_name: claude-grafana
+    restart: unless-stopped
+    ports:
+      - "3006:3000"
+    volumes:
+      - /mnt/user/claude-monitor/grafana:/var/lib/grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_INSTALL_PLUGINS=grafana-piechart-panel
+      - GF_SERVER_ROOT_URL=http://localhost:3006
+    depends_on:
+      - influxdb
+    networks:
+      - claude-monitoring
+    labels:
+      - "net.unraid.docker.icon=https://raw.githubusercontent.com/grafana/grafana/main/public/img/grafana_icon.svg"
+      - "net.unraid.docker.webui=http://[IP]:[PORT:3006]"
+
+networks:
+  claude-monitoring:
+    driver: bridge
+
+configs:
+  telegraf_config:
+    content: |
+      [agent]
+        interval = "10s"
+        round_interval = true
+        metric_batch_size = 1000
+        metric_buffer_limit = 10000
+        flush_interval = "10s"
+
+      [[outputs.influxdb_v2]]
+        urls = ["http://influxdb:8086"]
+        token = "OVWT6xUyMGhQtorRFT2ZUsyQVOD9AKR/rpNj2aviGGE="
+        organization = "claude-monitoring"
+        bucket = "claude-tokens"
+
+      [[inputs.tail]]
+        files = ["/var/log/claude/hooks/*.jsonl"]
+        from_beginning = false
+        watch_method = "inotify"
+        data_format = "json_v2"
+
+        [[inputs.tail.json_v2]]
+          measurement_name = "claude_hook_events"
+          timestamp_path = "timestamp"
+          timestamp_format = "2006-01-02T15:04:05.999999999Z07:00"
+
+          [[inputs.tail.json_v2.tag]]
+            path = "hook_event_name"
+            rename = "hook_event"
+
+          [[inputs.tail.json_v2.tag]]
+            path = "session_id"
+
+          [[inputs.tail.json_v2.tag]]
+            path = "tool_name"
+
+          [[inputs.tail.json_v2.tag]]
+            path = "subagent_type"
+            optional = true
+
+          [[inputs.tail.json_v2.tag]]
+            path = "subagent_model"
+            optional = true
+
+          [[inputs.tail.json_v2.field]]
+            path = "tokens_input"
+            type = "int"
+            optional = true
+
+          [[inputs.tail.json_v2.field]]
+            path = "tokens_output"
+            type = "int"
+            optional = true
+
+          [[inputs.tail.json_v2.field]]
+            path = "tokens_cache_read"
+            type = "int"
+            optional = true
+
+          [[inputs.tail.json_v2.field]]
+            path = "tokens_cache_creation"
+            type = "int"
+            optional = true
+
+          [[inputs.tail.json_v2.field]]
+            path = "cost_usd"
+            type = "float"
+            optional = true
+
+          [[inputs.tail.json_v2.field]]
+            path = "duration_ms"
+            type = "int"
+            optional = true
+
+          [[inputs.tail.json_v2.field]]
+            path = "blocked"
+            type = "bool"
+            optional = true
+
+      [[inputs.tail]]
+        files = ["/var/log/claude/sessions/*.jsonl"]
+        from_beginning = false
+        watch_method = "inotify"
+        data_format = "json_v2"
+
+        [[inputs.tail.json_v2]]
+          measurement_name = "claude_sessions"
+          timestamp_path = "timestamp"
+          timestamp_format = "2006-01-02T15:04:05.999999999Z07:00"
+
+          [[inputs.tail.json_v2.tag]]
+            path = "session_id"
+
+          [[inputs.tail.json_v2.tag]]
+            path = "reason"
+            rename = "session_end_reason"
+            optional = true
+
+          [[inputs.tail.json_v2.field]]
+            path = "total_tokens"
+            type = "int"
+            optional = true
+
+          [[inputs.tail.json_v2.field]]
+            path = "total_tokens_input"
+            type = "int"
+            optional = true
+
+          [[inputs.tail.json_v2.field]]
+            path = "total_tokens_output"
+            type = "int"
+            optional = true
+
+          [[inputs.tail.json_v2.field]]
+            path = "total_cost_usd"
+            type = "float"
+            optional = true
+
+          [[inputs.tail.json_v2.field]]
+            path = "api_call_count"
+            type = "int"
+            optional = true
+
+      [[inputs.tail]]
+        files = ["/var/log/claude/mcp-tools/*.jsonl"]
+        from_beginning = false
+        watch_method = "inotify"
+        data_format = "json_v2"
+
+        [[inputs.tail.json_v2]]
+          measurement_name = "claude_mcp_tools"
+          timestamp_path = "timestamp"
+          timestamp_format = "2006-01-02T15:04:05.999999999Z07:00"
+
+          [[inputs.tail.json_v2.tag]]
+            path = "mcp_server_name"
+
+          [[inputs.tail.json_v2.tag]]
+            path = "tool_name"
+
+          [[inputs.tail.json_v2.tag]]
+            path = "session_id"
+
+          [[inputs.tail.json_v2.field]]
+            path = "invocation_count"
+            type = "int"
+            optional = true
